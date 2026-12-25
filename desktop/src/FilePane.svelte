@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { ArrowRight, ArrowLeft, ArrowUp, RefreshCw, Search, FolderPlus, FolderOpen, Folder, Music2, Image, File, Monitor, Smartphone, Upload, Download, Pencil, Trash2, Cable, LoaderCircle } from '@lucide/svelte';
+  import { LayoutGrid, List, ArrowRight, ArrowLeft, ArrowUp, RefreshCw, Search, FolderPlus, FolderOpen, Folder, Music2, Image, File, Monitor, Smartphone, Upload, Download, Pencil, Trash2, Cable, LoaderCircle } from '@lucide/svelte';
   import type { Entry, Listing, Side } from './lib/types';
   import { bytes } from './lib/types';
   import { focusInput } from './lib/focus';
   import PhotoThumbnail from './PhotoThumbnail.svelte';
   import type { Transfer } from './lib/types';
   export let side: Side;
+  let grid = false;
+  import { onMount } from 'svelte';
+  onMount(() => { grid = localStorage.getItem('view-'+side)==='grid'; });
   export let active = false;
   export let transfers: Transfer[] = [];
   export let onActivate: () => void = () => {};
@@ -17,6 +20,7 @@
   export let error = '';
   export let selected: string[] = [];
   export let dropActive = false;
+  export let folderTarget: string | undefined = undefined;
   export let desktop = true;
   export let canGoBack = false;
   export let canGoForward = false;
@@ -39,7 +43,17 @@
   let search = '';
   let editingPath = false;
   let typedPath = '';
-  $: filtered = listing.entries.filter(entry => entry.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
+  const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+  let order: 'name' | 'size' = 'name';
+  let ascending = true;
+  function sortBy(column: typeof order) {
+    ascending = column === order ? !ascending : column === 'name';
+    order = column;
+  }
+  $: query = search.trim().toLocaleLowerCase();
+  $: filtered = listing.entries.filter(entry => entry.name.toLocaleLowerCase().includes(query))
+    .sort((a,b) => Number(b.isDir) - Number(a.isDir) ||
+      (ascending ? 1 : -1) * ((order === 'size' && !a.isDir ? a.size - b.size : 0) || collator.compare(a.name,b.name)));
   $: onVisible(filtered);
   $: pieces = listing.path.split(/[\\/]/).filter(Boolean);
   function icon(entry: Entry) {
@@ -53,7 +67,8 @@
 <section on:pointerdown={onActivate} on:focusin={onActivate} class:active-pane={active} class:drop-active={dropActive} class:connected class="file-pane" data-side={side} aria-label={title}>
   <header class="pane-heading">
     <div class="pane-title">{#if side === 'local'}<Monitor size={24}/>{:else}<Smartphone size={24}/>{/if}<h2>{title}</h2></div>
-    <span class="pane-kind">{side === 'local' ? 'Neste computador' : 'Via Wi-Fi'}</span>
+    <button class="icon-button grid-mode" aria-pressed={grid} title={grid?'Exibir lista':'Exibir grade'} aria-label={grid?'Exibir lista':'Exibir grade'} on:click={()=>{grid=!grid;localStorage.setItem('view-'+side,grid?'grid':'list')}}>{#if grid}<List size={16}/>{:else}<LayoutGrid size={16}/>{/if}</button>
+    <span class="pane-kind">{side === 'local' ? 'Local' : connected ? 'Wi-Fi' : 'Offline'}</span>
   </header>
   <div class="pane-toolbar">
     <button class="icon-button" title="Pasta anterior" aria-label="Pasta anterior" disabled={!canGoBack || loading} on:click={onBack}><ArrowLeft size={18}/></button>
@@ -73,8 +88,8 @@
     <button class="small-button" title="Criar pasta" disabled={!listing.path || loading} on:click={onNewFolder}><FolderPlus size={16}/><span>Nova pasta</span></button>
     {#if side === 'local'}<button class="icon-button" aria-label="Escolher pasta do PC" title="Escolher pasta do PC" disabled={!desktop} on:click={onChoose}><FolderOpen size={17}/></button>{/if}
   </div>
-  <div class="table-head"><span>Nome</span><span>Tamanho</span></div>
-  <div class="file-list" role="presentation" on:contextmenu={(event) => onContext(null, event)}>
+  <div class="table-head"><button class:ordered={order === 'name'} on:click={() => sortBy('name')}>Nome {order === 'name' ? ascending ? '↑' : '↓' : ''}</button><button class:ordered={order === 'size'} on:click={() => sortBy('size')}>Tamanho {order === 'size' ? ascending ? '↑' : '↓' : ''}</button></div>
+  <div class:grid class="file-list" role="presentation" on:contextmenu={(event) => onContext(null, event)}>
     {#if !connected}
       <div class="empty-state connection-empty">
         <div class="device-illustration"><Smartphone size={46}/><span class="signal-dot"></span></div>
@@ -95,7 +110,7 @@
       {#each filtered as entry (entry.path)}
         {@const Icon = icon(entry)}
         {@const status = [...transfers].reverse().find(t => t.source === entry.path && t.direction === (side === 'local' ? 'upload' : 'download'))}
-        <button on:contextmenu|stopPropagation={(event) => onContext(entry, event)} class="file-row" class:selected={selected.includes(entry.path)} aria-pressed={selected.includes(entry.path)} title={entry.name} on:click={(event) => onSelect(entry, event)} on:dblclick={() => onOpen(entry)} on:keydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); onOpen(entry); } }} on:pointerdown={(event) => { event.currentTarget.focus({ preventScroll: true }); onDrag(entry, event); }}>
+        <button on:contextmenu|stopPropagation={(event) => onContext(entry, event)} class="file-row" data-folder={entry.isDir ? entry.path : undefined} class:move-target={entry.isDir && folderTarget === entry.path} class:selected={selected.includes(entry.path)} aria-pressed={selected.includes(entry.path)} title={entry.name} on:click={(event) => onSelect(entry, event)} on:dblclick={() => onOpen(entry)} on:keydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); onOpen(entry); } }} on:pointerdown={(event) => { event.currentTarget.focus({ preventScroll: true }); onDrag(entry, event); }}>
           <span class="file-name">{#if !entry.isDir && /\.(jpe?g|png|webp|mp3|m4a|flac|wav|ogg|aac|opus)$/i.test(entry.name)}{#key `${entry.path}:${entry.modified}:${entry.size}`}<PhotoThumbnail {side} audio={Icon === Music2} path={entry.path}/>{/key}{:else}<span class="file-icon" class:folder={entry.isDir} class:audio={Icon === Music2} class:image={Icon === Image}><Icon size={21} fill={entry.isDir ? 'currentColor' : 'none'} strokeWidth={1.6}/></span>{/if}<span class="file-label"><span>{entry.name}</span>{#if status}<span class="row-transfer-status" class:failed={status.status === 'error'}>{status.status === 'running' ? `${status.direction === 'upload' ? 'Enviando' : 'Baixando'} · ${status.total ? Math.min(100, Math.round(status.transferred / status.total * 100)) + '%' : bytes(status.transferred)}` : status.status === 'queued' ? `Na fila para ${status.direction === 'upload' ? 'enviar' : 'baixar'}` : status.status === 'done' ? (status.direction === 'upload' ? 'Enviado' : 'Baixado') : status.status === 'cancelled' ? 'Cancelado' : 'Falha na transferência'}</span>{#if status.status === 'running'}<span class="row-progress"><span style={`width:${status.total ? Math.min(100, status.transferred / status.total * 100) : 0}%`}></span></span>{/if}{/if}</span></span>
           <span class="file-size">{entry.isDir ? '—' : bytes(entry.size)}</span>
         </button>
@@ -114,7 +129,9 @@
 </section>
 
 <style>
-  .file-pane.active-pane{outline:1px solid #205444;outline-offset:-1px}
+  .file-pane .file-row.move-target { background:var(--accent-dark); box-shadow:inset 4px 0 var(--accent) }
+  .file-row.move-target .file-name { color:var(--accent) }
+
   .file-label{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.file-label>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .row-transfer-status{font-size:10px;color:var(--accent)}.row-transfer-status.failed{color:#f3adb3}.row-progress{height:3px;max-width:180px;border-radius:3px;background:#26342e;overflow:hidden}.row-progress>span{display:block;height:100%;background:var(--accent)}
 </style>

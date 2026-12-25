@@ -22,6 +22,8 @@ data class CompletedFile(val description: String, val path: String? = null)
 
 data class SessionState(val starting: Boolean = false, val active: Boolean = false, val pairing: Pairing? = null, val peer: String = "", val operation: String = "", val transferred: Long = 0, val total: Long = 0, val history: List<CompletedFile> = emptyList(), val error: String = "", val code: String = "", val pending: PairRequest? = null, val trusted: List<TrustedPeer> = emptyList())
 object Session {
+    @Volatile var outbox = ""
+    var inbox by mutableStateOf("")
     var gate: PairingGate? = null
     var trust: TrustedPeers? = null
     var revoke: (() -> Unit)? = null
@@ -63,6 +65,8 @@ class SharingService : Service() {
         val notification = NotificationCompat.Builder(this, "sharing").setSmallIcon(R.drawable.ic_notification).setContentTitle("SFLink")
             .setContentText("Compartilhamento ativo. Toque para abrir.").setContentIntent(launch).setOngoing(true).addAction(0, "Encerrar", stop).build()
         startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        Session.inbox = ""
+        Session.outbox = ""
         Session.update { SessionState(starting = true) }
         monitor.postDelayed(networkWatch, 5000)
         executor.execute {

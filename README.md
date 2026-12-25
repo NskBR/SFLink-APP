@@ -7,14 +7,18 @@ Gerenciador de arquivos entre Windows e Android pela rede Wi-Fi. Explore as past
 - Desktop em Tauri 2, Svelte e Rust; Android nativo em Kotlin/Compose.
 - Envio e download em streaming, fila, progresso e cancelamento.
 - Navegação, busca, criação de pastas, renomeação e exclusão. Arquivos existentes não são substituídos automaticamente.
-- Movimentação de arquivos dentro do Android pelo menu **Mover para…** no painel do celular.
+- Arraste um ou mais arquivos para uma subpasta no mesmo painel para movê-los. No Android, o menu **Mover para…** também permite escolher outra pasta.
+- Arraste para uma pasta do painel oposto para copiar diretamente para ela. Solte no espaço vazio para usar a pasta aberta. A cópia preserva o original.
+- O botão **Transferências** da barra de título abre a fila. O histórico local guarda até 100 transferências concluídas, incluindo caminhos. Use **Limpar concluídas** para apagá-lo.
+- Em **Ferramentas**, compare pastas, consulte as pastas recentes do SFDownloader e compartilhe texto. Em celulares lembrados, salve favoritos e verifique novos arquivos ao reconectar. A cópia exige confirmação e não inclui subpastas.
+- As versões 0.11.0 dos dois aplicativos permitem retomar arquivos maiores que 4 MiB após interrupções breves durante a mesma sessão.
 - Primeiro pareamento por IP e código, com autorização e conferência no celular.
 - “Lembrar dispositivo” autoriza reconexão sem repetir o código. Revogação disponível no Android.
 - Atualizador pelo GitHub Releases, com conferência de tamanho/SHA-256 e confirmação de instalação.
 
-Windows e Android: **0.10.0**. [Baixe o instalador e o APK no GitHub](https://github.com/NskBR/SFLink-APP/releases/tag/v0.10.0). Os aparelhos precisam estar na mesma rede local; isolamento de clientes/broadcast bloqueado pode impedir descoberta ou conexão. Não há acesso às pastas privadas de outros apps Android.
+Windows e Android: **0.11.0**. [Baixe o instalador e o APK no GitHub](https://github.com/NskBR/SFLink-APP/releases/tag/v0.11.0). Os aparelhos precisam estar na mesma rede local; isolamento de clientes/broadcast bloqueado pode impedir descoberta ou conexão. Não há acesso às pastas privadas de outros apps Android.
 
-## Capturas de demonstração
+## Capturas de demonstração da interface anterior
 
 As capturas usam nomes, arquivos e conexão fictícios, sem credenciais ou arquivos do usuário. A tela Android foi renderizada no emulador; sua capacidade de armazenamento é a do ambiente de demonstração. As capturas mostram a interface, não uma transferência real.
 

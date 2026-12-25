@@ -43,7 +43,10 @@ class FileServer(private val context: Context, val pairing: Pairing, private val
             try { workers.execute { handle(client) } } catch (_: Exception) { clients.remove(client); client.close() }
         }
     }
-    fun stop() { running = false; socket.close(); clients.forEach { runCatching { it.close() } }; workers.shutdownNow() }
+    private val expiry = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    private val timers = mutableMapOf<Triple<String,String,String>,java.util.concurrent.ScheduledFuture<*>>()
+    private val partials = mutableMapOf<Triple<String,String,String>, File>()
+    fun stop() { running = false; socket.close(); clients.forEach { runCatching { it.close() } }; workers.shutdownNow(); expiry.shutdownNow(); synchronized(partials) { partials.values.forEach { it.delete() }; partials.clear() } }
     fun revokeConnections() { clients.forEach { runCatching { it.close() } } }
     private fun handle(client: SSLSocket) {
         client.use {
@@ -112,7 +115,83 @@ class FileServer(private val context: Context, val pairing: Pairing, private val
         when (request[0] to endpoint) {
             "GET" to "/v1/device" -> {
                 val stats = StatFs(Environment.getExternalStorageDirectory().path)
-                json(output, JSONObject().put("name", "${Build.MANUFACTURER} ${Build.MODEL}").put("root", "/").put("freeBytes", stats.availableBytes).put("totalBytes", stats.totalBytes).put("canMoveFiles", true))
+                json(output, JSONObject().put("name", "${Build.MANUFACTURER} ${Build.MODEL}").put("root", "/").put("freeBytes", stats.availableBytes).put("totalBytes", stats.totalBytes).put("canMoveFiles", true).put("chunks", true))
+            }
+            "GET" to "/v1/text" -> json(output, JSONObject().put("text", Session.outbox))
+            "POST" to "/v1/text" -> {
+                val n = headers["content-length"]?.toIntOrNull()?.takeIf { it in 1..65536 } ?: throw ApiFailure(400, "Texto inválido")
+                val data = java.io.ByteArrayOutputStream()
+                copy(input, data, n.toLong()) {}
+                Session.inbox = data.toString("UTF-8")
+                json(output, JSONObject())
+            }
+            "GET" to "/v1/hash" -> {
+                val file = storage.resolve(path, false)
+                if (!file.isFile) throw ApiFailure(404, "Arquivo indisponível")
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { stream ->
+                    val buf = ByteArray(131072)
+                    while (true) {
+                        val count = stream.read(buf)
+                        if (count < 0) break
+                        digest.update(buf, 0, count)
+                    }
+                }
+                json(output, JSONObject().put("hash", digest.digest().joinToString("") { "%02x".format(it) }))
+            }
+            "POST" to "/v1/abort" -> {
+                val key = Triple(supplied,path,query["id"].orEmpty())
+                synchronized(partials) {
+                    timers.remove(key)?.cancel(false)
+                    if (partials.remove(key)?.delete() == true) Session.update { it.copy(operation = "") }
+                }
+                json(output, JSONObject())
+            }
+            "PUT" to "/v1/chunk" -> {
+                val id = query["id"]?.takeIf { it.length in 1..64 } ?: throw ApiFailure(400,"ID inválido")
+                val offset = query["offset"]?.toLongOrNull() ?: -1
+                val total = query["total"]?.toLongOrNull() ?: -1
+                val size = headers["content-length"]?.toLongOrNull() ?: -1
+                if (offset < 0 || size !in 1L..4194304L || total < size || offset > total-size) throw ApiFailure(400,"Bloco inválido")
+                val target = storage.resolve(path,false)
+                FileStorage.validateName(target.name)
+                val key = Triple(supplied, path, id)
+                val data = java.io.ByteArrayOutputStream()
+                copy(input, data, size) {}
+                synchronized(partials) {
+                    if (!running || target.exists()) throw ApiFailure(409,"Destino indisponível")
+                    val temp = partials[key] ?: run {
+                        if (offset != 0L) throw ApiFailure(409,"Sessão expirada")
+                        if (total > target.parentFile!!.usableSpace - 4194304) throw ApiFailure(507,"Espaço insuficiente")
+                        partials.keys.filter { it.first == supplied }.forEach { partials.remove(it)?.delete() }
+                        File.createTempFile(".wifi-upload-", ".part", target.parentFile).also { partials[key] = it }
+                    }
+                    if (temp.length() != offset && temp.length() != offset+size) throw ApiFailure(409,"Posição inválida")
+                    timers.remove(key)?.cancel(false)
+                    timers[key] = expiry.schedule({
+                        synchronized(partials) {
+                            if (timers[key]?.getDelay(TimeUnit.MILLISECONDS)?.let { it <= 0 } == true) {
+                                partials.remove(key)?.delete()
+                                timers.remove(key)
+                                Session.update { if (it.operation == "Recebendo ${target.name}") it.copy(operation = "") else it }
+                            }
+                        }
+                    }, 120, TimeUnit.SECONDS)
+                    java.io.RandomAccessFile(temp,"rw").use { f ->
+                        f.seek(offset)
+                        f.write(data.toByteArray())
+                        if (offset+size == total) f.fd.sync()
+                    }
+                    onProgress("Recebendo ${target.name}", offset+size,total)
+                    if (offset+size == total) {
+                        synchronized(storage.mutationLock) { Files.move(temp.toPath(),target.toPath()) }
+                        partials.remove(key)
+                        timers.remove(key)?.cancel(false)
+                        scan(target)
+                        onComplete("Recebido: ${target.name}",target)
+                    }
+                }
+                json(output,JSONObject())
             }
             "GET" to "/v1/files" -> json(output, storage.list(path))
             "GET" to "/v1/content" -> {
@@ -120,8 +199,11 @@ class FileServer(private val context: Context, val pairing: Pairing, private val
                 if (!file.isFile) throw ApiFailure(404, "Arquivo não encontrado.")
                 val length = file.length()
                 FileInputStream(file).use { source ->
-                    head(output, 200, length, "application/octet-stream")
-                    copy(source, output, length) { done -> onProgress("Enviando ${file.name}", done, length) }
+                    val start = query["offset"]?.toLongOrNull() ?: 0L
+                    if (start !in 0L..length || (query.containsKey("stamp") && query["stamp"] != (file.lastModified()/1000).toString())) throw ApiFailure(409,"Arquivo alterado")
+                    source.channel.position(start)
+                    head(output, 200, length-start, "application/octet-stream")
+                    copy(source, output, length-start) { done -> onProgress("Enviando ${file.name}", start+done, length) }
                 }
                 onComplete("Enviado: ${file.name}", file)
             }

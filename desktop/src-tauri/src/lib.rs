@@ -11,6 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::io::AsyncWriteExt;
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 mod downloads;
+mod exchange;
 mod previews;
 mod updater;
 mod remembered;
@@ -46,6 +47,8 @@ struct Device {
     total_bytes: u64,
     #[serde(default)]
     can_move_files: bool,
+    #[serde(default)]
+    chunks: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -250,6 +253,21 @@ async fn local_rename(path: String, name: String) -> Result<(), String> {
         .parent()
         .ok_or("Não é possível renomear a raiz.")?
         .join(name);
+    move_without_replace(path,target).await
+}
+
+#[tauri::command]
+async fn local_move(path: String, destination: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    let folder = PathBuf::from(destination);
+    if !path.is_file() || !folder.is_dir() || folder.parent() != path.parent() {
+        return Err("Escolha uma subpasta da pasta atual.".into());
+    }
+    let target = folder.join(path.file_name().ok_or("Nome inválido.")?);
+    move_without_replace(path,target).await
+}
+
+async fn move_without_replace(path: PathBuf, target: PathBuf) -> Result<(), String> {
     if target.exists() {
         return Err("Já existe um arquivo ou pasta com esse nome.".into());
     }
@@ -607,6 +625,7 @@ async fn transfer_file(
     source: String,
     destination: String,
     open_after: Option<bool>,
+    chunk_size_hint: Option<u64>,
     modified: Option<u64>,
 ) -> Result<Option<String>, String> {
     let remote = remote(&state)?;
@@ -623,8 +642,23 @@ async fn transfer_file(
     let progress_app = app.clone();
     let result = tokio::select! {
         _ = cancel.cancelled() => Err("Transferência cancelada.".into()),
-        result = transfer_with_name(move |progress| { let _ = progress_app.emit("transfer-progress", progress); }, &remote, &id, &direction, &source, &destination, target_name.as_deref()) => result,
+        result = async {
+            let emit=move |progress| { let _ = progress_app.emit("transfer-progress", progress); };
+            if let Some(size)=chunk_size_hint.filter(|s|*s>4194304){
+                exchange::resumable(emit,&remote,&id,&direction,&source,&destination,target_name.as_deref(),modified,size).await
+            }else{
+                transfer_with_name(emit,&remote,&id,&direction,&source,&destination,target_name.as_deref()).await
+            }
+        } => result,
     };
+    if result.is_err() && direction=="upload" && chunk_size_hint.unwrap_or_default()>4194304 {
+        if let Some(filename)=Path::new(&source).file_name().and_then(|n|n.to_str()){
+            let path=format!("{}/{}",destination.trim_end_matches('/'),filename);
+            if let Ok(req)=remote.request(reqwest::Method::POST,"v1/abort"){
+                let _=req.query(&[("path",path),("id",id.clone())]).timeout(Duration::from_secs(2)).send().await;
+            }
+        }
+    }
     state.transfers.lock().map_err(err)?.remove(&id);
     result?;
     if direction == "download" {
@@ -752,6 +786,7 @@ async fn transfer_with_name<F: Fn(Progress) + Clone + Send + Sync + 'static>(
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            exchange::tray(app)?;
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 window.with_webview(|view| unsafe {
@@ -771,6 +806,10 @@ pub fn run() {
         .manage(previews::PreviewJobs::default())
         .manage(updater::Updater::default())
         .invoke_handler(tauri::generate_handler![
+            exchange::downloader_folders,
+            exchange::exchange_text,
+            exchange::same_file,
+            exchange::to_tray,
             updater::check_for_updates,
             updater::download_update,
             updater::cancel_update,
@@ -779,6 +818,7 @@ pub fn run() {
             local_list,
             local_mkdir,
             local_rename,
+            local_move,
             local_trash,
             local_open,
             downloads::find_download,
@@ -1062,6 +1102,23 @@ mod tests {
         assert!(listing.entries[0].is_dir);
         assert_eq!(listing.entries[1].size, 5);
         assert!(listing.parent.is_some());
+    }
+    #[tokio::test]
+    async fn local_drop_preserves_conflicts_and_moves_to_child() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("Music");
+        std::fs::create_dir(&child).unwrap();
+        let file = root.path().join("a.mp3");
+        let dest = child.join("a.mp3");
+        std::fs::write(&file, b"source").unwrap();
+        std::fs::write(&dest, b"existing").unwrap();
+        let run = || local_move(file.to_string_lossy().into(),child.to_string_lossy().into());
+        assert!(run().await.is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
+        std::fs::remove_file(&dest).unwrap();
+        run().await.unwrap();
+        assert!(!file.exists());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"source");
     }
     #[tokio::test]
     async fn rename_does_not_replace_existing_file() {

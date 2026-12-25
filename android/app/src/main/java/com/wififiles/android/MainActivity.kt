@@ -41,12 +41,12 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.io.File
 import java.util.Locale
 
-private val Base = Color(0xFF090B0E)
-private val Panel = Color(0xFF0D1116)
-private val Raised = Color(0xFF14191F)
-private val Accent = Color(0xFF20E3AD)
-private val Muted = Color(0xFF91A1B5)
-private val Line = Color(0xFF202830)
+internal val Base: Color @Composable get() = MaterialTheme.colorScheme.background
+internal val Panel: Color @Composable get() = MaterialTheme.colorScheme.surface
+internal val Raised: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
+internal val Accent: Color @Composable get() = MaterialTheme.colorScheme.primary
+internal val Muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+internal val Line: Color @Composable get() = MaterialTheme.colorScheme.outline
 
 class MainActivity : ComponentActivity() {
     private var storageAllowed by mutableStateOf(false)
@@ -75,9 +75,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         storageAllowed = Environment.isExternalStorageManager()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Color(0xFF05251B), background = Base, surface = Panel,
-                surfaceVariant = Raised, onSurface = Color(0xFFE4EAF1), onSurfaceVariant = Muted, outline = Line)) {
-                Surface(Modifier.fillMaxSize(), color = Base) { Screen() }
+            val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
+            var theme by remember { mutableStateOf(prefs.getString("theme", "Índigo") ?: "Índigo") }
+            val primary = when (theme) {
+                "Esmeralda" -> Color(0xFF20E3AD)
+                "Âmbar" -> Color(0xFFFFBF79)
+                else -> Color(0xFFAAB8FF)
+            }
+            MaterialTheme(colorScheme = darkColorScheme(primary = primary, onPrimary = Color(0xFF101421),
+                background = Color(0xFF0D1019), surface = Color(0xFF161B29),
+                surfaceVariant = Color(0xFF21283A), onSurface = Color(0xFFF0F3FF),
+                onSurfaceVariant = Color(0xFFA6B2CB), outline = Color(0xFF30394F))) {
+                Surface(Modifier.fillMaxSize(), color = Base) { Screen(theme) {
+                    theme = it
+                    prefs.edit().putString("theme", it).apply()
+                } }
             }
         }
     }
@@ -111,7 +123,7 @@ class MainActivity : ComponentActivity() {
             feedback = if (it is android.content.ActivityNotFoundException) "Nenhum aplicativo instalado abre este tipo de arquivo." else it.message ?: "Não foi possível abrir o arquivo."
         }
     }
-    @Composable private fun Screen() {
+    @Composable private fun Screen(theme: String, changeTheme: (String) -> Unit) {
         val updater = remember { AppUpdater(this) }
         DisposableEffect(updater) { updater.check(); onDispose { updater.close() } }
         val state = Session.state
@@ -123,22 +135,25 @@ class MainActivity : ComponentActivity() {
         val stats = remember(state.history.size, state.active, storageAllowed) { StatFs(Environment.getExternalStorageDirectory().path) }
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(20.dp, 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Image(painterResource(R.drawable.ic_brand), "Logo SFLink", modifier = Modifier.width(40.dp).height(34.dp))
-                Column { Text("SFLink", fontSize = 20.sp, fontWeight = FontWeight.SemiBold); Text("via Wi-Fi", color = Accent, fontSize = 12.sp) }
+                Image(painterResource(R.drawable.ic_brand), "Logo SFLink", modifier = Modifier.size(36.dp))
+                Text("SFLink", fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                Surface(color = if (state.active) Color(0xFF09251D) else Raised, shape = RoundedCornerShape(50)) {
+                Surface(color = if (state.active) Accent.copy(alpha = 0.14f) else Raised, shape = RoundedCornerShape(50)) {
                     Text(if (state.active) "Disponível" else "Desconectado", color = if (state.active) Accent else Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp, 7.dp))
                 }
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(key(tab) { rememberScrollState() }).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.padding(4.dp, 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(tab, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
-                    Text(when (tab) { "Conexão" -> "Seu computador e celular, sem cabo."; "Transferências" -> "Acompanhe seus arquivos nesta sessão."; else -> "Computadores com acesso rápido ao celular." }, color = Muted, fontSize = 13.sp)
+                    Text(tab, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    if (tab != "Ajustes" && updater.offer != null) {
+                        TextButton(onClick = { tab = "Ajustes" }) { Text("Atualização disponível →") }
+                    }
+                    Text(when (tab) { "Conexão" -> "Seu computador e celular, sem cabo."; "Transferências" -> "Acompanhe seus arquivos nesta sessão."; "Ajustes" -> "Aparência e atualizações do SFLink."; else -> "Computadores com acesso rápido ao celular." }, color = Muted, fontSize = 13.sp)
                 }
                 if (tab == "Conexão") {
                     PanelCard {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Surface(color = Color(0xFF09251D), shape = RoundedCornerShape(16.dp)) { Icon(Icons.Outlined.Computer, null, tint = Accent, modifier = Modifier.padding(13.dp).size(25.dp)) }
+                            Surface(color = Accent.copy(alpha = 0.14f), shape = RoundedCornerShape(16.dp)) { Icon(Icons.Outlined.Computer, null, tint = Accent, modifier = Modifier.padding(13.dp).size(25.dp)) }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(if (state.starting) "Preparando conexão…" else if (state.peer.isNotBlank()) state.peer else if (state.active) "Aguardando o PC" else "Conectar ao computador", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Text(if (state.peer.isNotBlank()) "Conectado via Wi-Fi" else "Na mesma rede local", color = if (state.peer.isNotBlank()) Accent else Muted, fontSize = 12.sp)
@@ -153,7 +168,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (state.active) {
                             if (state.trusted.isNotEmpty()) {
-                                Surface(color = Color(0xFF09251D), shape = RoundedCornerShape(16.dp)) {
+                                Surface(color = Accent.copy(alpha = 0.14f), shape = RoundedCornerShape(16.dp)) {
                                     Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Icon(Icons.Outlined.VerifiedUser, null, tint = Accent, modifier = Modifier.size(19.dp))
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text("Conexão rápida ativada", fontSize = 13.sp, color = Accent, fontWeight = FontWeight.Medium); Text("Abra o app no PC. Seus dispositivos lembrados conectam sem código.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp) }
@@ -197,6 +212,18 @@ class MainActivity : ComponentActivity() {
                         LinearProgressIndicator(progress = { (1f - stats.availableBytes.toFloat() / stats.totalBytes.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(5.dp), color = Accent, trackColor = Line)
                         Text("Músicas, downloads, fotos e documentos", color = Muted, fontSize = 11.sp)
                     }
+                } else if (tab == "Ajustes") {
+                    PanelCard {
+                        Text("Cor de destaque", fontWeight = FontWeight.SemiBold)
+                        listOf("Índigo", "Esmeralda", "Âmbar").forEach { option ->
+                            Row(Modifier.fillMaxWidth().clickable { changeTheme(option) }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(selected = option == theme, onClick = null)
+                                Spacer(Modifier.width(12.dp))
+                                Text(option)
+                            }
+                        }
+                    }
                 } else if (tab == "Transferências") {
                     PanelCard {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Icon(Icons.Outlined.SwapVert, null, tint = Accent); Text("Transferências", fontWeight = FontWeight.Medium); Spacer(Modifier.weight(1f)); if (state.history.isNotEmpty()) TextButton(onClick = { Session.update { it.copy(history = emptyList()) } }) { Text("Limpar", fontSize = 12.sp) } }
@@ -222,14 +249,29 @@ class MainActivity : ComponentActivity() {
                         if (state.trusted.isNotEmpty()) Text("Esquecer revoga o acesso salvo deste PC. Para reconectar, ele precisará de um novo pareamento.", color = Muted, fontSize = 12.sp, lineHeight = 19.sp)
                     }
                 }
-                if (tab == "Dispositivos") UpdatePanel(this@MainActivity, updater, state.operation.isNotBlank())
+                if (tab == "Transferências" && state.active) PanelCard {
+                    Text("Compartilhar texto", fontWeight = FontWeight.SemiBold)
+                    Text("O texto enviado fica disponível para os PCs autorizados nesta sessão.", color = Muted, fontSize = 12.sp)
+                    var draft by remember { mutableStateOf(Session.outbox) }
+                    OutlinedTextField(value = draft, onValueChange = { if (it.length <= 16000) draft = it }, label = { Text("Cole o texto para o PC") }, maxLines = 4)
+                    TextButton(onClick = { Session.outbox = draft; feedback = if (draft.isBlank()) "Texto removido" else "Texto disponível no PC" }) { Text("Disponibilizar no PC") }
+                    if (Session.inbox.isNotBlank()) {
+                        Text(Session.inbox, maxLines = 5)
+                        TextButton(onClick = {
+                            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SFLink", Session.inbox))
+                            Session.inbox = ""
+                        }) { Text("Copiar texto recebido") }
+                    }
+                }
+                if (tab == "Ajustes") UpdatePanel(this@MainActivity, updater, state.operation.isNotBlank())
                 if (feedback.isNotBlank()) Text(feedback, color = Accent, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
                 Row(Modifier.padding(4.dp, 4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) { Icon(Icons.Outlined.Shield, null, tint = Accent, modifier = Modifier.size(17.dp)); Text("Conexão local e criptografada. Encerre o compartilhamento para interromper o acesso.", color = Muted, fontSize = 11.sp, lineHeight = 18.sp) }
                 Spacer(Modifier.height(8.dp))
             }
             NavigationBar(containerColor = Panel, tonalElevation = 0.dp) {
-                listOf("Conexão" to Icons.Outlined.Wifi, "Transferências" to Icons.Outlined.SwapVert, "Dispositivos" to Icons.Outlined.Devices).forEach { (name, icon) ->
-                    NavigationBarItem(selected = tab == name, onClick = { tab = name }, icon = { Icon(icon, null) }, label = { Text(name, fontSize = 11.sp) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Color(0xFF09251D), unselectedIconColor = Muted, unselectedTextColor = Muted))
+                listOf("Conexão" to Icons.Outlined.Wifi, "Transferências" to Icons.Outlined.SwapVert, "Dispositivos" to Icons.Outlined.Devices, "Ajustes" to Icons.Outlined.Settings).forEach { (name, icon) ->
+                    NavigationBarItem(selected = tab == name, onClick = { tab = name }, icon = { Icon(icon, null) }, label = { Text(when (name) { "Transferências" -> "Atividade"; "Dispositivos" -> "PCs"; else -> name }, fontSize = 11.sp) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Accent.copy(alpha = 0.14f), unselectedIconColor = Muted, unselectedTextColor = Muted))
                 }
             }
         }
@@ -259,7 +301,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = RoundedCornerShape(24.dp)) {
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }

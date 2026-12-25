@@ -34,6 +34,7 @@
 </script>
 
 <header class="window-titlebar">
+  <slot name="navigation"/>
   <!-- Tauri's drag region also handles native double-click maximize/restore. -->
   <div class="window-drag-region" data-tauri-drag-region>
   </div>
@@ -44,6 +45,7 @@
     {#if $updates.info?.available && !$updates.downloading && !$updates.installing}<span class="update-dot"></span>{/if}
   </button>
   {/if}
+  <slot/>
   <div class="window-controls" aria-label="Controles da janela">
     <button aria-label="Minimizar janela" title="Minimizar" disabled={!desktop} on:click={() => void action('minimize')}><Minus size={14}/></button>
     <button aria-label={maximized ? 'Restaurar janela' : 'Maximizar janela'} title={maximized ? 'Restaurar' : 'Maximizar'} disabled={!desktop} on:click={() => void action('maximize')}>{#if maximized}<Copy size={12}/>{:else}<Square size={12}/>{/if}</button>

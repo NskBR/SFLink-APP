@@ -12,12 +12,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable internal fun UpdatePanel(activity: Activity, updater: AppUpdater, transferring: Boolean) {
-    val muted = Color(0xFF91A1B5)
-    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1116)), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF202830)), shape = RoundedCornerShape(24.dp)) {
+    val muted = Muted
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Atualizações do SFLink", fontWeight = FontWeight.Medium, fontSize = 15.sp)
             Text("Versão ${BuildConfig.VERSION_NAME} · GitHub Releases", color = muted, fontSize = 12.sp)
-            updater.offer?.let { offer -> Text("Versão ${offer.version} disponível", color = Color(0xFF20E3AD), fontSize = 14.sp); if (offer.notes.isNotBlank()) Text(offer.notes.take(1500), color = muted, fontSize = 12.sp) }
+            updater.offer?.let { offer -> Text("Versão ${offer.version} disponível", color = Accent, fontSize = 14.sp); if (offer.notes.isNotBlank()) Text(offer.notes.take(1500), color = muted, fontSize = 12.sp) }
             if (updater.downloading) { LinearProgressIndicator(progress = { updater.progress }, modifier = Modifier.fillMaxWidth()); Text("Baixando APK · ${(updater.progress * 100).toInt()}%", color = muted, fontSize = 12.sp) }
             if (updater.message.isNotBlank()) Text(updater.message, color = muted, fontSize = 12.sp)
             if (updater.error.isNotBlank()) Text(updater.error, color = Color(0xFFF3ADB3), fontSize = 12.sp)

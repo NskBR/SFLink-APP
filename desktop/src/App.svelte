@@ -5,14 +5,15 @@
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { Wifi, Folder, ArrowDownUp, Smartphone, Settings, Plus, ArrowUpRight, Check, X, LoaderCircle, RefreshCw, Monitor, ChevronDown, ShieldCheck, Upload, Download, CircleHelp, FolderOpen, Home, Music2, Image, FileText, FolderInput, ArrowUp } from '@lucide/svelte';
+  import Tools from './Tools.svelte';
+  import { Wifi, PanelBottomClose, Folder, ArrowDownUp, Smartphone, Settings, Plus, ArrowUpRight, Check, X, LoaderCircle, RefreshCw, Monitor, ChevronDown, ShieldCheck, Upload, Download, CircleHelp, FolderOpen, Home, Music2, Image, FileText, FolderInput, ArrowUp } from '@lucide/svelte';
   import FilePane from './FilePane.svelte';
   import TitleBar from './TitleBar.svelte';
   import SettingsPanel from './SettingsPanel.svelte';
   import MediaModal from './MediaModal.svelte';
   import PhotoThumbnail from './PhotoThumbnail.svelte';
   import { startUpdateChecks, setUpdateTransfers } from './lib/updater';
-  import logo from './assets/sflink-logo.svg';
+
   import type { Entry, Listing, Shortcut, Device, Side, Transfer } from './lib/types';
   import { bytes } from './lib/types';
   import { focusDialog } from './lib/focus';
@@ -46,7 +47,7 @@
     quickConnecting = true;
     try {
       device = await invoke<Device>('connect_remembered', { id: saved.id, address: saved.address });
-      connectedSavedId = saved.id; autoConnect = true;
+      connectedSavedId = saved.id; sessionId=crypto.randomUUID(); autoConnect = true;
       await load('remote', device.root);
       notify(`${device.name} conectado por acesso rápido.`);
     } catch (error) { if (!automatic) notify(String(error)); }
@@ -58,6 +59,7 @@
     try {
       if (device) {
         const monitoredDevice = device;
+        if (worker) return;
         try { await invoke('connection_health'); }
         catch { if (device === monitoredDevice) { await disconnect(false); notify('A conexão com o celular foi encerrada.'); } }
       }
@@ -69,6 +71,10 @@
   }
   async function forgetSaved(id: string) {
     try {
+      try {
+        const profiles=JSON.parse(localStorage.getItem('sf-profiles')||'{}');
+        delete profiles[id];localStorage.setItem('sf-profiles',JSON.stringify(profiles));
+      } catch {}
       if (connectedSavedId === id) await disconnect();
       await invoke('forget_remembered', { id });
       remembered = remembered.filter(item => item.id !== id);
@@ -76,8 +82,24 @@
     } catch (error) { notify(String(error)); }
   }
   let transfers: Transfer[] = [];
+  try { transfers = JSON.parse(localStorage.getItem('sf-history') || '[]').filter((t:Transfer)=>t.status==='done'); } catch {}
+  function persistHistory(items:Transfer[]){
+    try { localStorage.setItem('sf-history',JSON.stringify(items.filter(t=>t.status==='done').slice(-100))); } catch {}
+  }
+  $: if(!worker)persistHistory(transfers);
+  let split=Number(localStorage.getItem('sf-split'))||50;
+  let started=0;
+  $: speed=running && started ? running.transferred/Math.max(0.1,(performance.now()-started)/1000) : 0;
+  $: eta=running && speed>0 ? Math.ceil((running.total-running.transferred)/speed) : 0;
+  let sessionId=crypto.randomUUID() as string;
+  $: peerId=connectedSavedId||sessionId;
+  async function switchTo(saved:KnownDevice){
+    if(activeTransfers.length || busy || quickConnecting)return;
+    if(device)await disconnect();
+    if(!device)await quickConnect(saved);
+  }
   let worker = false;
-  let queueOpen = true;
+  let queuePanel: HTMLElement;
   let toast = '';
   let toastTimer: ReturnType<typeof setTimeout>;
   let modal: 'connect' | 'mkdir' | 'rename' | 'delete' | 'move' | null = null;
@@ -94,6 +116,23 @@
   let modalError = '', busy = false;
   let drag: { side: Side; entries: Entry[]; x: number; y: number; active: boolean } | null = null;
   let dropSide: Side | null = null;
+  let folderTarget: Entry | null = null;
+  function folderAt(x:number, y:number, side:Side|null, origin:Side) {
+    if (!side || (side === 'local' ? localLoading : remoteLoading)) return null;
+    if (origin === 'remote' && side === 'remote' && !device?.canMoveFiles) return null;
+    const row = document.elementFromPoint(x,y)?.closest('[data-folder]');
+    return row ? (side === "local" ? local : remote).entries.find(e => e.isDir && e.path === row.getAttribute('data-folder')) ?? null : null;
+  }
+  async function dropIntoFolder(side: Side, entries: Entry[], folder: Entry) {
+    if (busy || modal || (side === 'remote' && !device?.canMoveFiles)) return;
+    if (entries.some(e => e.isDir)) { notify('Selecione apenas arquivos para mover.'); return; }
+    busy = true;
+    try {
+      const {moved,errors} = await moveFilesTo(side, entries, folder.path);
+      const message = moved === 1 ? '1 arquivo movido' : moved + ' arquivos movidos';
+      notify([moved ? message + ' para ' + folder.name + '.' : '', errors[0], errors.length > 1 ? 'Mais ' + (errors.length-1) + ' falha(s).' : ''].filter(Boolean).join(' '));
+    } finally { busy = false; }
+  }
   let nativeDrop = false;
   let loadVersions = { local: 0, remote: 0 };
   let history: Record<Side, string[]> = { local: [], remote: [] };
@@ -203,6 +242,7 @@
     const path = item.direction === 'upload' ? item.source : item.localPath;
     if (path && await openLocal(path, item.name)) return;
     if (item.direction === 'download') {
+      if(item.peer!==peerId){notify('Reconecte o dispositivo de origem.');return;}
       if (!device) { notify('O arquivo local não existe mais. Conecte o celular para baixá-lo novamente.'); return; }
       await openEntry('remote', { path: item.source, name: item.name, isDir: false, size: item.total, modified: item.modified ?? null });
     } else notify('O arquivo enviado não está mais disponível no PC.');
@@ -235,27 +275,33 @@
   }
   async function submitMove() {
     if (!canMoveHere || !moveFolder || moveLoading) return;
-    const destination = moveFolder.path;
-    const source = remote.path;
+    const {failed,errors,moved} = await moveFilesTo('remote',moveFiles, moveFolder.path);
+    moveFiles = failed;
+    if (moved) notify(moved === 1 ? '1 arquivo movido.' : `${moved} arquivos movidos.`);
+    if (failed.length) modalError = errors.join('\n');
+    else modal = null;
+  }
+  async function moveFilesTo(side: Side, files: Entry[], destination: string) {
+    const source = side === 'local' ? local.path : remote.path;
     const connected = device;
     const failed: Entry[] = [];
     const errors: string[] = [];
     let moved = 0;
-    for (const entry of moveFiles) {
+    for (const entry of files) {
       try {
-        if (!connected || device !== connected) throw 'A conexão com o celular foi encerrada.';
-        await invoke('remote_action', { action: 'move', path: entry.path, destination });
+        if (side === 'local') await invoke('local_move',{ path:entry.path, destination });
+        else {
+          if (!connected || device !== connected) throw 'A conexão com o celular foi encerrada.';
+          await invoke('remote_action', { action: 'move', path: entry.path, destination });
+        }
         moved++;
       } catch (error) {
         failed.push(entry);
         errors.push(`${entry.name}: ${String(error)}`);
       }
     }
-    moveFiles = failed;
-    if (moved && device === connected) await load('remote', source);
-    if (moved) notify(moved === 1 ? '1 arquivo movido.' : `${moved} arquivos movidos.`);
-    if (failed.length) modalError = errors.join('\n');
-    else modal = null;
+    if (moved && (side === 'local' ? local.path === source && !localLoading : device === connected && remote.path === source && !remoteLoading)) await load(side,source);
+    return { failed, errors, moved };
   }
   function showModal(type: typeof modal, side: Side = 'local') {
     if (quickConnecting) { notify('Aguarde a conexão rápida terminar.'); return; }
@@ -270,7 +316,7 @@
       if (modal === 'connect') {
         if (!desktop) throw 'Abra o aplicativo Windows para conectar ao celular.';
         const connected = importedConnection || certificatePath ? await invoke<Device>('connect_device', { address, token, certificatePath: certificatePath || null, certificatePem: certificatePem || null }) : await invoke<Device>('pair_device', { address, code: token });
-        device = connected; autoConnect = true; connectedSavedId = ''; token = ''; certificatePem = ''; importedConnection = false; modal = null;
+        sessionId=crypto.randomUUID(); device = connected; autoConnect = true; connectedSavedId = ''; token = ''; certificatePem = ''; importedConnection = false; modal = null;
         await load('remote', connected.root);
         notify(`${connected.name} conectado.`);
       } else if (modal === 'move') {
@@ -300,15 +346,15 @@
     device = null; ++loadVersions.remote; remote = blank(); remoteSelected = []; remoteError = ''; remoteLoading = false; history = { ...history, remote: [] }; forwardHistory = { ...forwardHistory, remote: [] };
     transfers = transfers.map(t => t.status === 'queued' ? { ...t, status: 'cancelled' } : t);
   }
-  function enqueue(side: Side, entries?: Entry[], openAfter = false) {
+  function enqueue(side: Side, entries?: Entry[], openAfter = false, target?:string) {
     if (!device) { showModal('connect'); return; }
     const selection = entries || (side === 'local' ? local : remote).entries.filter(e => (side === 'local' ? localSelected : remoteSelected).includes(e.path));
     const files = selection.filter(e => !e.isDir);
     if (files.length < selection.length) notify('Nesta primeira versão, selecione os arquivos dentro da pasta para transferir.');
-    const destination = side === 'local' ? remote.path : local.path;
+    const destination = target || (side === 'local' ? remote.path : local.path);
     if (!destination) { notify('Abra uma pasta de destino primeiro.'); return; }
-    transfers = [...transfers, ...files.map(file => ({ id: crypto.randomUUID(), openAfter, modified: file.modified, name: file.name, source: file.path, destination, direction: side === 'local' ? 'upload' as const : 'download' as const, total: file.size, transferred: 0, status: 'queued' as const }))];
-    queueOpen = true; void runQueue();
+    transfers = [...transfers, ...files.map(file => ({ id: crypto.randomUUID(), peer: peerId, openAfter, modified: file.modified, name: file.name, source: file.path, destination, direction: side === 'local' ? 'upload' as const : 'download' as const, total: file.size, transferred: 0, status: 'queued' as const }))];
+    void runQueue();
   }
   function updateTransfer(id: string, patch: Partial<Transfer>) { transfers = transfers.map(t => t.id === id ? { ...t, ...patch } : t); }
   async function runQueue() {
@@ -318,10 +364,10 @@
       while (device) {
         const next = transfers.find(t => t.status === 'queued');
         if (!next) break;
-        updateTransfer(next.id, { status: 'running' });
+        started=performance.now(); updateTransfer(next.id, { status: 'running' });
         try {
-          const downloadedPath = await invoke<string | null>('transfer_file', { id: next.id, direction: next.direction, source: next.source, destination: next.destination, openAfter: !!next.openAfter, modified: next.modified ?? null });
-          updateTransfer(next.id, { status: 'done', localPath: downloadedPath || (next.direction === 'upload' ? next.source : undefined), transferred: transfers.find(t => t.id === next.id)?.total || next.total });
+          const downloadedPath = await invoke<string | null>('transfer_file', { id: next.id, chunkSizeHint: device.chunks ? next.total : null, direction: next.direction, source: next.source, destination: next.destination, openAfter: !!next.openAfter, modified: next.modified ?? null });
+          updateTransfer(next.id, { status: 'done', finished: Date.now(), localPath: downloadedPath || (next.direction === 'upload' ? next.source : undefined), transferred: transfers.find(t => t.id === next.id)?.total || next.total });
           if (next.openAfter && downloadedPath) await openLocal(downloadedPath, next.name);
           const side = next.direction === 'upload' ? 'remote' : 'local';
           if (device && next.destination === (side === 'local' ? local.path : remote.path)) await load(side, next.destination);
@@ -336,6 +382,7 @@
   }
   function keydown(event: KeyboardEvent) {
     const key = event.key.toLowerCase(), ctrl = event.ctrlKey || event.metaKey;
+    if (document.querySelector(':popover-open')) return;
     if (media) { if (event.key === 'Escape') { event.preventDefault(); media = null; } return; }
     if (contextMenu) { if (event.key === 'Escape') contextMenu = null; return; }
     if (event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key)) { event.preventDefault(); if (!modal && section === 'Arquivos') { if (event.key === 'ArrowLeft') goBack(activeSide); else goForward(activeSide); } return; }
@@ -345,7 +392,7 @@
       if (section === 'Arquivos' && !modal) (activeSide === 'local' ? localPane : remotePane)?.focusSearch();
       return;
     }
-    if (event.key === 'Escape' && !busy) { if (modal) modal = null; else if (!editing) { localSelected = []; remoteSelected = []; } drag = null; dropSide = null; }
+    if (event.key === 'Escape' && !busy) { if (modal) modal = null; else if (!editing) { localSelected = []; remoteSelected = []; } drag = null; dropSide = null; folderTarget = null; }
     if (editing || modal || section !== 'Arquivos' || busy || event.altKey) return;
     const listing = activeSide === 'local' ? local : remote;
     const selected = activeSide === 'local' ? localSelected : remoteSelected;
@@ -358,20 +405,30 @@
     else if (key === 'backspace') { event.preventDefault(); if (listing.parent) void load(activeSide, listing.parent); }
   }
   function beginDrag(side: Side, entry: Entry, event: PointerEvent) {
-    if (event.button !== 0 || entry.isDir) return;
+    if (event.button !== 0 || entry.isDir || busy || modal) return;
     const selected = side === 'local' ? localSelected : remoteSelected;
     const listing = side === 'local' ? local : remote;
     drag = { side, entries: selected.includes(entry.path) ? listing.entries.filter(e => selected.includes(e.path)) : [entry], x: event.clientX, y: event.clientY, active: false };
   }
   function pointerMove(event: PointerEvent) {
     if (!drag) return;
-    if (event.buttons === 0) { drag = null; dropSide = null; return; }
+    if (event.buttons === 0) { drag = null; dropSide = null; folderTarget = null; return; }
     if (!drag.active && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 8) return;
     drag = { ...drag, active: true, x: event.clientX, y: event.clientY };
     const side = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-side]')?.getAttribute('data-side') as Side | null;
     dropSide = side !== drag.side ? side : null;
+    folderTarget = folderAt(event.clientX,event.clientY,side,drag.side);
   }
-  function pointerUp() { if (drag?.active && dropSide) enqueue(drag.side, drag.entries); drag = null; dropSide = null; }
+  function pointerUp(event: PointerEvent) {
+    if (drag?.active) {
+
+      const side = document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-side]')?.getAttribute('data-side') as Side|null;
+      const folder = folderAt(event.clientX,event.clientY,side,drag.side);
+      if (side && side === drag.side && folder) void dropIntoFolder(side,drag.entries,folder);
+      else if (side && side !== drag.side && !(side === 'local' ? localLoading : remoteLoading)) enqueue(drag.side,drag.entries,false,folder?.path);
+    }
+    drag = null; dropSide = null; folderTarget = null;
+  }
   async function pickCertificate() { const path = await open({ multiple: false, title: 'Certificado do celular', filters: [{ name: 'Certificado PEM', extensions: ['pem', 'crt'] }] }); if (typeof path === 'string') { certificatePath = path; certificatePem = ''; importedConnection = false; } }
   async function importConnection() {
     modalError = '';
@@ -397,15 +454,19 @@
       const unpair = await listen<string>('pairing-verification', ({ payload }) => { if (modal === 'connect' && busy) pairingVerification = payload; });
       if (destroyed) unpair(); else cleanups.push(unpair);
       const stopDrop = await getCurrentWebview().onDragDropEvent(async ({ payload }) => {
-        if (payload.type === 'leave') { nativeDrop = false; return; }
+        if (payload.type === 'leave') { nativeDrop = false; folderTarget=null; return; }
         const scale = await getCurrentWindow().scaleFactor();
         const target = document.elementFromPoint(payload.position.x / scale, payload.position.y / scale)?.closest('[data-side]')?.getAttribute('data-side');
         nativeDrop = target === 'remote';
+        folderTarget = nativeDrop ? folderAt(payload.position.x / scale,payload.position.y / scale,'remote','local') : null;
         if (payload.type !== 'drop') return;
         nativeDrop = false;
+        const destination = folderTarget?.path;
+        folderTarget = null;
+        if (remoteLoading) return;
         if (target !== 'remote') { notify('Solte os arquivos no painel do celular.'); return; }
         const entries: Entry[] = payload.paths.map(path => ({ path, name: path.split(/[\\/]/).pop() || path, isDir: false, size: 0, modified: null }));
-        enqueue('local', entries);
+        enqueue('local', entries,false,destination);
       });
       if (destroyed) stopDrop(); else cleanups.push(stopDrop);
     }
@@ -414,49 +475,69 @@
   });
 </script>
 
-<svelte:window on:mousedown={mouseNavigate} on:mouseup={mouseNavigate} on:auxclick={(event) => { if ([3, 4].includes(event.button)) event.preventDefault(); }} on:resize={() => contextMenu = null} on:pointermove={pointerMove} on:pointerup={pointerUp} on:pointercancel={() => { drag = null; dropSide = null; }} on:blur={() => { drag = null; dropSide = null; }} on:keydown={keydown}/>
+<svelte:window on:mousedown={mouseNavigate} on:mouseup={mouseNavigate} on:auxclick={(event) => { if ([3, 4].includes(event.button)) event.preventDefault(); }} on:resize={() => contextMenu = null} on:pointermove={pointerMove} on:pointerup={pointerUp} on:pointercancel={() => { drag = null; dropSide = null; folderTarget = null; }} on:blur={() => { drag = null; dropSide = null; folderTarget = null; }} on:keydown={keydown}/>
 
-<TitleBar {desktop} onError={notify}/>
+<TitleBar {desktop} onError={notify}>
+  <nav slot="navigation" class="title-nav" aria-label="Navegação">
+    {#each [{ name: 'Arquivos', icon: Folder }, { name: 'Dispositivos', icon: Smartphone }, { name: 'Configurações', icon: Settings }] as item}
+      <button class:active={section === item.name} title={item.name} aria-label={item.name} aria-pressed={section === item.name} on:click={() => section = item.name}><svelte:component this={item.icon} size={15}/><span>{item.name}</span></button>
+    {/each}
+    {#if quick.length && section === 'Arquivos'}
+      <select aria-label="Acesso rápido" on:change={event => { void load('local', event.currentTarget.value); event.currentTarget.selectedIndex = 0; }}>
+        <option disabled selected>Acesso rápido</option>
+        {#each quick as shortcut}<option value={shortcut.path}>{shortcut.name}</option>{/each}
+      </select>
+    {/if}
+  </nav>
+  <div class="connection-status"><div class="connection-pill" class:connected={!!device}><span class="status-dot" class:online={device}></span><span>{device ? `${device.name} · ${bytes(device.freeBytes)} livres` : quickConnecting ? 'Conectando…' : 'Desconectado'}</span></div>{#if device}<button class="small-button" on:click={() => void disconnect()}>Desconectar</button>{:else}<button class="small-button" disabled={quickConnecting} on:click={() => showModal('connect')}><Plus size={16}/>Conectar</button>{/if}</div>
+  <Tools {local} {remote} {device} peer={connectedSavedId} {notify} navigate={path=>{section='Arquivos';void load('remote',path)}} send={(files,target)=>enqueue('local',files,false,target)}/>
+  {#if desktop}<button class="tray-button" title="Minimizar para a bandeja" aria-label="Minimizar para a bandeja" on:click={()=>invoke('to_tray').catch(e=>notify(String(e)))}><PanelBottomClose size={16}/></button>{/if}
+  <button class="queue-trigger" popovertarget="transfer-queue" title="Transferências" aria-label="Transferências">
+    <ArrowDownUp size={16}/>
+    {#if activeTransfers.length}
+      <strong>{running ? progress+'%' : 'Fila'}</strong>
+      <small>{activeTransfers.length>99?'99+':activeTransfers.length}</small>
+    {:else}
+      <span>Transferências</span>
+    {/if}
+  </button>
+</TitleBar>
 <div class="app-shell">
-  <aside class="sidebar">
-    <div class="brand"><span class="brand-icon"><img src={logo} alt="" style="width:38px;height:32px"/></span><div>SFLink<span>via Wi-Fi</span></div></div>
-    <nav aria-label="Navegação principal">
-      {#each [{ name: 'Arquivos', icon: Folder }, { name: 'Transferências', icon: ArrowDownUp }, { name: 'Dispositivos', icon: Smartphone }, { name: 'Configurações', icon: Settings }] as item}
-        <button class:active={section === item.name} on:click={() => section = item.name}><svelte:component this={item.icon} size={19}/><span>{item.name}</span>{#if item.name === 'Transferências' && activeTransfers.length}<span class="nav-count">{activeTransfers.length}</span>{/if}</button>
-      {/each}
-    </nav>
-    <div class="quick-access"><span class="sidebar-label">Acesso rápido</span>{#each quick.slice(0, 5) as shortcut}<button title={shortcut.path} class:current={local.path === shortcut.path} on:click={() => { section = 'Arquivos'; void load('local', shortcut.path); }}><svelte:component this={shortcut.name === 'Início' ? Home : shortcut.name === 'Downloads' ? Download : shortcut.name === 'Músicas' ? Music2 : shortcut.name === 'Imagens' ? Image : FileText} size={16}/>{shortcut.name}</button>{/each}{#if !quick.length}<p>Suas pastas aparecerão aqui no aplicativo Windows.</p>{/if}</div>
-    <div class="sidebar-bottom"><ShieldCheck size={17}/><div>Conexão local<span>Seus arquivos entre seus dispositivos</span></div></div>
-  </aside>
   <main>
-    <header class="topbar"><div><h1>{section}</h1><span>{section === 'Arquivos' ? 'Organize e transfira, sem cabo.' : section === 'Transferências' ? 'Acompanhe os arquivos enviados e recebidos.' : section === 'Dispositivos' ? 'Seu Android conectado ao computador.' : 'Preferências do aplicativo.'}</span></div><div class="connection-status"><div class="connection-pill" class:connected={!!device}><span class="status-dot" class:online={device}></span><span>{device ? 'Celular conectado' : quickConnecting ? 'Conectando…' : 'Nenhum celular conectado'}</span></div>{#if device}<button class="small-button" on:click={() => void disconnect()}>Desconectar</button>{:else}<button class="small-button" disabled={quickConnecting} on:click={() => showModal('connect')}><Plus size={16}/>Conectar</button>{/if}</div></header>
     {#if !desktop}<div class="preview-banner"><CircleHelp size={16}/>Prévia visual · Execute a versão Windows para acessar seus arquivos.</div>{/if}
     {#if section === 'Arquivos'}
-      <div class="workspace">
-        <FilePane canGoForward={forwardHistory.local.length > 0} onForward={() => goForward('local')} onContext={(entry, event) => showContext('local', entry, event)} bind:this={localPane} active={activeSide === 'local'} {transfers} onActivate={() => activeSide = 'local'} onVisible={entries => visibleLocal = entries} canGoBack={history.local.length > 0} onBack={() => goBack('local')} side="local" title="Este PC" listing={local} loading={localLoading} error={localError} selected={localSelected} {desktop} dropActive={dropSide === 'local'} onNavigate={path => void load('local', path)} onChoose={() => void chooseLocal()} onConnect={() => showModal('connect')} onRefresh={() => void load('local', local.path)} onSelect={(entry, event) => select('local', entry, event)} onOpen={entry => void openEntry('local', entry)} onNewFolder={() => showModal('mkdir')} onRename={() => showModal('rename')} onDelete={() => showModal('delete')} onTransfer={() => enqueue('local')} onDrag={(entry, event) => beginDrag('local', entry, event)}/>
-        <FilePane canGoForward={forwardHistory.remote.length > 0} onForward={() => goForward('remote')} onContext={(entry, event) => showContext('remote', entry, event)} bind:this={remotePane} active={activeSide === 'remote'} {transfers} onActivate={() => activeSide = 'remote'} onVisible={entries => visibleRemote = entries} canGoBack={history.remote.length > 0} onBack={() => goBack('remote')} side="remote" title={device?.name || 'Meu Android'} listing={remote} loading={remoteLoading} connected={!!device} error={remoteError} selected={remoteSelected} {desktop} dropActive={dropSide === 'remote' || nativeDrop} onNavigate={path => void load('remote', path)} onChoose={() => {}} onConnect={() => showModal('connect')} onRefresh={() => void load('remote', remote.path)} onSelect={(entry, event) => select('remote', entry, event)} onOpen={entry => void openEntry('remote', entry)} onNewFolder={() => showModal('mkdir', 'remote')} onRename={() => showModal('rename', 'remote')} onDelete={() => showModal('delete', 'remote')} onTransfer={() => enqueue('remote')} onDrag={(entry, event) => beginDrag('remote', entry, event)}/>
+      <div class="workspace" style:--split={split+'%'}>
+        <FilePane folderTarget={folderTarget?.path} canGoForward={forwardHistory.local.length > 0} onForward={() => goForward('local')} onContext={(entry, event) => showContext('local', entry, event)} bind:this={localPane} active={activeSide === 'local'} {transfers} onActivate={() => activeSide = 'local'} onVisible={entries => visibleLocal = entries} canGoBack={history.local.length > 0} onBack={() => goBack('local')} side="local" title="Este PC" listing={local} loading={localLoading} error={localError} selected={localSelected} {desktop} dropActive={!folderTarget && dropSide === 'local'} onNavigate={path => void load('local', path)} onChoose={() => void chooseLocal()} onConnect={() => showModal('connect')} onRefresh={() => void load('local', local.path)} onSelect={(entry, event) => select('local', entry, event)} onOpen={entry => void openEntry('local', entry)} onNewFolder={() => showModal('mkdir')} onRename={() => showModal('rename')} onDelete={() => showModal('delete')} onTransfer={() => enqueue('local')} onDrag={(entry, event) => beginDrag('local', entry, event)}/>
+        <input class="resize-panes" aria-label="Largura do painel do PC" title="Arraste para redimensionar · Duplo clique para centralizar" type="range" min="35" max="65" bind:value={split}
+          on:pointerdown|preventDefault={e=>{e.currentTarget.setPointerCapture(e.pointerId);e.currentTarget.focus()}}
+          on:pointermove={e=>{
+            if(!e.currentTarget.hasPointerCapture(e.pointerId))return;
+            const rect=e.currentTarget.parentElement!.getBoundingClientRect();
+            split=Math.round(Math.max(35,Math.min(65,100*(e.clientX-rect.left)/rect.width)));
+          }}
+          on:pointerup={()=>localStorage.setItem('sf-split',String(split))} on:change={()=>localStorage.setItem('sf-split',String(split))} on:dblclick={()=>{split=50;localStorage.removeItem('sf-split')}}/>
+        <FilePane folderTarget={folderTarget?.path} canGoForward={forwardHistory.remote.length > 0} onForward={() => goForward('remote')} onContext={(entry, event) => showContext('remote', entry, event)} bind:this={remotePane} active={activeSide === 'remote'} {transfers} onActivate={() => activeSide = 'remote'} onVisible={entries => visibleRemote = entries} canGoBack={history.remote.length > 0} onBack={() => goBack('remote')} side="remote" title={device?.name || 'Meu Android'} listing={remote} loading={remoteLoading} connected={!!device} error={remoteError} selected={remoteSelected} {desktop} dropActive={!folderTarget && (dropSide === 'remote' || nativeDrop)} onNavigate={path => void load('remote', path)} onChoose={() => {}} onConnect={() => showModal('connect')} onRefresh={() => void load('remote', remote.path)} onSelect={(entry, event) => select('remote', entry, event)} onOpen={entry => void openEntry('remote', entry)} onNewFolder={() => showModal('mkdir', 'remote')} onRename={() => showModal('rename', 'remote')} onDelete={() => showModal('delete', 'remote')} onTransfer={() => enqueue('remote')} onDrag={(entry, event) => beginDrag('remote', entry, event)}/>
       </div>
     {:else if section === 'Dispositivos'}
       <section class="page-section"><div class="section-heading"><h2>Seus dispositivos</h2><button class="primary-button" on:click={() => showModal('connect')}><Plus size={17}/>Conectar celular</button></div>{#if device}<div class="device-card"><Smartphone size={36}/><div><h3>{device.name}</h3><p>Conectado nesta sessão</p><span>{bytes(device.freeBytes)} disponíveis de {bytes(device.totalBytes)}</span></div><button class="small-button" on:click={() => void disconnect()}>Desconectar</button></div>{:else if !remembered.length}<div class="empty-state full-empty"><Smartphone size={44}/><h3>Seu primeiro dispositivo</h3><p>Ative a conexão no Android e informe o IP e o código para acessar as pastas pelo PC.</p><button class="primary-button" on:click={() => showModal('connect')}>Configurar conexão</button></div>{/if}<div class="remembered-heading"><div><h3>Dispositivos lembrados</h3><p>Abra o Android na mesma rede para conectar sem IP nem código.</p></div><button class="small-button" disabled={scanning || quickConnecting} on:click={() => { autoConnect = true; void refreshRemembered(); }}><RefreshCw size={16}/>{scanning ? 'Procurando…' : 'Atualizar'}</button></div>
-      {#each remembered as saved}<div class="device-card remembered-card"><Smartphone size={28}/><div><h3>{saved.name}</h3><p class:online={!!saved.address}>{saved.address ? 'Disponível na rede' : 'Offline · Abra o app no celular'}</p></div><button class="primary-button" disabled={!saved.address || quickConnecting || !!device || busy} on:click={() => void quickConnect(saved)}>{quickConnecting ? 'Conectando…' : 'Conectar'}</button><button class="text-button" disabled={quickConnecting} on:click={() => void forgetSaved(saved.id)}>Esquecer</button></div>{/each}
+      {#each remembered as saved}<div class="device-card remembered-card"><Smartphone size={28}/><div><h3>{saved.name}</h3><p class:online={!!saved.address}>{saved.address ? 'Disponível na rede' : 'Offline · Abra o app no celular'}</p></div><button class="primary-button" disabled={!saved.address || quickConnecting || saved.id===connectedSavedId || !!activeTransfers.length || busy} on:click={() => void switchTo(saved)}>{saved.id===connectedSavedId?'Conectado':quickConnecting ? 'Conectando…' : device?'Trocar':'Conectar'}</button><button class="text-button" disabled={quickConnecting} on:click={() => void forgetSaved(saved.id)}>Esquecer</button></div>{/each}
       {#if !remembered.length}<p class="remembered-help">Na primeira autorização no Android, marque “Lembrar dispositivo”. Depois, basta abrir os dois aplicativos.</p>{/if}
       {#if discoveryError}<p class="remembered-help">{discoveryError}</p>{/if}</section>
     {/if}
       <div class="settings-shell" hidden={section !== 'Configurações'}><SettingsPanel/></div>
 
-    {#if section === 'Arquivos' || section === 'Transferências'}
-      <section class="transfer-panel" class:expanded={section === 'Transferências'}>
-        <header><button class="queue-heading" on:click={() => queueOpen = !queueOpen}><ArrowDownUp size={20}/><h2>Transferências</h2>{#if activeTransfers.length}<span class="queue-count">{activeTransfers.length}</span>{/if}<ChevronDown size={17} class={queueOpen ? 'rotate' : ''}/></button>{#if transfers.some(t => !['queued', 'running'].includes(t.status))}<button class="text-button" on:click={() => transfers = transfers.filter(t => ['queued', 'running'].includes(t.status))}>Limpar concluídas</button>{/if}</header>
-        {#if queueOpen || section === 'Transferências'}
+    <section id="transfer-queue" class="transfer-panel" bind:this={queuePanel} popover="auto" aria-label="Transferências">
+      <header>
+        <div class="queue-heading"><ArrowDownUp size={18}/><h2>Transferências</h2></div>
+        {#if transfers.some(t => t.status === 'done')}<button class="text-button" on:click={() => transfers = transfers.filter(t => t.status !== 'done')}>Limpar concluídas</button>{/if}
+        <button class="icon-button" popovertarget="transfer-queue" popovertargetaction="hide" aria-label="Fechar transferências"><X size={17}/></button>
+      </header>
           {#if !transfers.length}<div class="queue-empty"><div class="queue-icon"><ArrowUpRight size={23}/></div><div><strong>Tudo pronto para transferir</strong><p>Conecte o celular e arraste os arquivos entre os painéis.</p></div><span class="queue-empty-status">Nenhuma transferência</span></div>
-          {:else}<div class="queue-list">{#each transfers as transfer (transfer.id)}<div class="transfer-row"><div class="transfer-direction" class:complete={transfer.status === 'done'}>{#if transfer.status === 'done'}<Check size={21}/>{:else if transfer.direction === 'upload'}<Upload size={21}/>{:else}<Download size={21}/>{/if}</div><button class="transfer-open" disabled={transfer.status !== 'done'} aria-label={`Abrir ${transfer.name}`} title={transfer.status === 'done' ? 'Abrir arquivo' : 'Aguarde a transferência terminar'} on:click={() => void openTransfer(transfer)}>{#if /\.(jpe?g|png|webp|mp3|flac|m4a|wav|ogg|aac|opus)$/i.test(transfer.name)}{#key `${transfer.id}:${transfer.localPath || ''}`}<PhotoThumbnail side={transfer.direction === 'upload' || transfer.localPath ? 'local' : 'remote'} path={transfer.localPath || transfer.source} audio={/\.(mp3|flac|m4a|wav|ogg|aac|opus)$/i.test(transfer.name)}/>{/key}{:else}<span class="transfer-file-symbol"><FileText size={24}/></span>{/if}<span class="transfer-details"><strong>{transfer.name}</strong><span>{transfer.status === 'done' ? `Concluído · ${bytes(transfer.total)}` : transfer.status === 'queued' ? 'Na fila' : transfer.status === 'cancelled' ? 'Cancelado' : transfer.status === 'error' ? transfer.error : `${transfer.direction === 'upload' ? 'Enviando' : 'Baixando'} · ${bytes(transfer.transferred)} de ${bytes(transfer.total)}`}</span>{#if transfer.status === 'running'}<span class="progress-track"><span style={`width:${progress}%`}></span></span>{/if}</span></button>{#if transfer.status === 'running'}<span class="progress-label">{progress}%</span>{/if}{#if ['queued', 'running'].includes(transfer.status)}<button class="icon-button" title="Cancelar transferência" aria-label={`Cancelar ${transfer.name}`} on:click={() => void cancel(transfer.id)}><X size={17}/></button>{:else if transfer.status === 'error' && device}<button class="icon-button" title="Tentar novamente" aria-label={`Tentar novamente ${transfer.name}`} on:click={() => { updateTransfer(transfer.id, { status: 'queued', transferred: 0, error: undefined }); void runQueue(); }}><RefreshCw size={16}/></button>{/if}</div>{/each}</div>{/if}
-        {/if}
-      </section>
-    {/if}
-    <footer class="app-footer"><span><Wifi size={14}/>Transferência pela rede local</span>{#if device}<div><Smartphone size={15}/><span>{bytes(device.freeBytes)} livres de {bytes(device.totalBytes)}</span></div>{:else}<span>Android aguardando conexão</span>{/if}</footer>
+          {:else}<div class="queue-list">{#each [...transfers].sort((a,b)=>Number(b.status==="running")-Number(a.status==="running") || (b.finished||0)-(a.finished||0)) as transfer (transfer.id)}<div class="transfer-row"><div class="transfer-direction" class:complete={transfer.status === 'done'}>{#if transfer.status === 'done'}<Check size={21}/>{:else if transfer.direction === 'upload'}<Upload size={21}/>{:else}<Download size={21}/>{/if}</div><button class="transfer-open" disabled={transfer.status !== 'done'} aria-label={`Abrir ${transfer.name}`} title={transfer.status === 'done' ? 'Abrir arquivo' : 'Aguarde a transferência terminar'} on:click={() => { queuePanel.hidePopover(); void openTransfer(transfer); }}>{#if /\.(jpe?g|png|webp|mp3|flac|m4a|wav|ogg|aac|opus)$/i.test(transfer.name)}{#key `${transfer.id}:${transfer.localPath || ''}`}<PhotoThumbnail side={transfer.direction === 'upload' || transfer.localPath ? 'local' : 'remote'} path={transfer.localPath || transfer.source} audio={/\.(mp3|flac|m4a|wav|ogg|aac|opus)$/i.test(transfer.name)}/>{/key}{:else}<span class="transfer-file-symbol"><FileText size={24}/></span>{/if}<span class="transfer-details"><strong>{transfer.name}</strong><span>{transfer.status === 'done' ? `Concluído · ${bytes(transfer.total)} · ${transfer.finished?new Date(transfer.finished).toLocaleString("pt-BR"):""}` : transfer.status === 'queued' ? 'Na fila' : transfer.status === 'cancelled' ? 'Cancelado' : transfer.status === 'error' ? transfer.error : `${transfer.direction === 'upload' ? 'Enviando' : 'Baixando'} · ${bytes(transfer.transferred)} de ${bytes(transfer.total)} · ${bytes(Math.round(speed))}/s · ${eta}s restantes`}</span>{#if transfer.status === 'running'}<span class="progress-track"><span style={`width:${progress}%`}></span></span>{/if}</span></button>{#if transfer.status === 'running'}<span class="progress-label">{progress}%</span>{/if}{#if ['queued', 'running'].includes(transfer.status)}<button class="icon-button" title="Cancelar transferência" aria-label={`Cancelar ${transfer.name}`} on:click={() => void cancel(transfer.id)}><X size={17}/></button>{:else if transfer.status === 'error' && device && transfer.peer===peerId}<button class="icon-button" title="Tentar novamente" aria-label={`Tentar novamente ${transfer.name}`} on:click={() => { updateTransfer(transfer.id, { status: 'queued', transferred: 0, error: undefined }); void runQueue(); }}><RefreshCw size={16}/></button>{/if}</div>{/each}</div>{/if}
+    </section>
   </main>
 </div>
-{#if drag?.active}<div class="drag-chip" style={`left:${drag.x + 16}px;top:${drag.y + 12}px`}><Folder size={17}/>{drag.entries.filter(e => !e.isDir).length} arquivo(s)</div>{/if}
+{#if drag?.active}<div class="drag-chip" style={`left:${drag.x + 16}px;top:${drag.y + 12}px`}><Folder size={17}/>{drag.entries.filter(e => !e.isDir).length} arquivo(s){#if folderTarget} → {dropSide === 'remote' ? 'Enviar para' : dropSide === 'local' ? 'Baixar em' : 'Mover para'} {folderTarget.name}{/if}</div>{/if}
 {#if toast}<div class="toast" role="status">{toast}<button aria-label="Fechar mensagem" on:click={() => toast = ''}><X size={16}/></button></div>{/if}
 {#if modal}
   <div class="modal-backdrop" role="presentation" on:click={(event) => { if (event.target === event.currentTarget && !busy) modal = null; }}>
