@@ -1,8 +1,8 @@
 {
-  "version": "0.10.0",
-  "versionCode": 10,
-  "url": "https://github.com/NskBR/SFLink-APP/releases/download/v0.10.0/SFLink_0.10.0_android.apk",
-  "size": 8532650,
-  "sha256": "f28815e53dede60d5d973ffb222b38a895e741f7fcf5ada7737930539c5415e2",
-  "notes": "Atualizador por manifesto e abertura de arquivos na aba Transferências."
+  "version": "0.11.0",
+  "versionCode": 11,
+  "url": "https://github.com/NskBR/SFLink-APP/releases/download/v0.11.0/SFLink_0.11.0_android.apk",
+  "size": 8814498,
+  "sha256": "1aaba3fc45a5cf58cdc3a89af02f304578ed98b5e01196968287e9e6e463ab92",
+  "notes": "Nova interface, temas e compartilhamento de texto pela aba Atividade. Atualize o PC para comparar arquivos e retomar transferências grandes após quedas breves."
 }

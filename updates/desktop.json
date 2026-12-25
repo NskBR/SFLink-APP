@@ -1,7 +1,7 @@
 {
-  "version": "0.10.0",
-  "url": "https://github.com/NskBR/SFLink-APP/releases/download/v0.10.0/SFLink_0.10.0_x64-setup.exe",
-  "size": 3398766,
-  "sha256": "306128b8b5eac538301459775654425e47d5f054b4d871aab3c31eea4f548235",
-  "notes": "Setup recompilado com atualização por manifesto. Reinstale o setup para corrigir a consulta da versão 0.10.0."
+  "version": "0.11.0",
+  "url": "https://github.com/NskBR/SFLink-APP/releases/download/v0.11.0/SFLink_0.11.0_x64-setup.exe",
+  "size": 4031903,
+  "sha256": "5cfc169a4fad573b14b1797b9cf5b41dbc46f9e97bbb57deb0851e1e018261fe",
+  "notes": "Arraste arquivos para subpastas nos dois painéis, mova no PC e no Android e transfira diretamente para a pasta destacada. Nova interface, fila flutuante, favoritos e comparação de pastas."
 }
